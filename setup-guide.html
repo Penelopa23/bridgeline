@@ -45,8 +45,8 @@
   -e GITLAB_TOKEN=&lt;read_api token&gt; \
   -e APP_WEBHOOK_URL=&lt;Webhook URL&gt; -e APP_WEBHOOK_SECRET=&lt;Secret&gt; \
   -e HOOK_TOKEN=&lt;any long random string&gt; \
-  &lt;agent image&gt;</code></pre>
-      <span class="muted">The public agent image will be listed here when the beta opens.</span></li>
+  ghcr.io/penelopa23/bridgeline-agent:0.3.0</code></pre>
+      <span class="muted">Image: <a href="https://github.com/Penelopa23/bridgeline/pkgs/container/bridgeline-agent">ghcr.io/penelopa23/bridgeline-agent</a> (linux/amd64 and linux/arm64; <code>latest</code> points to the newest version). Source: <a href="https://github.com/Penelopa23/bridgeline/tree/main/agent">agent/</a>.</span></li>
     <li>In GitLab: <b>Admin → System hooks</b>, URL <code>http://&lt;agent host&gt;:8080/hook</code>, Secret token = <code>HOOK_TOKEN</code>, tick <b>Repository update events</b> and <b>Merge request events</b>. One system hook covers every project.</li>
     <li>On first start the agent sends the last 90 days of history. The <b>Setup</b> tab shows “Agent connected”.</li>
   </ol>
