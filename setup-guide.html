@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Setup guide – Bridgeline</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <a class="logo" href="./">Bridgeline</a>
+  <nav><a href="./">Product</a><a href="setup-guide.html" class="active">Setup guide</a><a href="privacy.html">Privacy</a><a href="beta-terms.html">Beta terms</a></nav>
+</header>
+<main>
+  <h1>Setup guide</h1>
+  <p class="lead">Bridgeline shows GitLab commits, branches, merge requests, pipelines and deployments on Jira Cloud issues. It works with self-managed GitLab 9.0 and newer, including instances that Jira can't reach.</p>
+
+  <h2>1. Install the app</h2>
+  <p>Install Bridgeline in your Jira Cloud site. Then open <b>Jira settings → Apps → Bridgeline</b>.</p>
+
+  <h2>2. Choose how GitLab sends events</h2>
+  <table>
+    <tr><th>Your GitLab</th><th>Use</th></tr>
+    <tr><td>Can reach the internet (outbound HTTPS) and you have a few projects</td><td><b>Direct webhook</b> (step 3a)</td></tr>
+    <tr><td>Behind a firewall, many projects, or you want history and gap-free sync</td><td><b>Agent</b> (step 3b, recommended)</td></tr>
+  </table>
+
+  <h2>3a. Direct webhook</h2>
+  <ol>
+    <li>On the <b>Connect GitLab</b> tab copy the <b>Webhook URL</b> and <b>Secret</b>.</li>
+    <li>In GitLab: project or group → <b>Settings → Webhooks → Add new webhook</b>.</li>
+    <li>Paste the URL, paste the secret into <b>Secret token</b>, tick <b>Push events</b>, <b>Merge request events</b>, <b>Pipeline events</b> and <b>Deployment events</b>. Save.</li>
+    <li>Click <b>Test → Push events</b>. The <b>Setup</b> tab should show “Events arriving”.</li>
+  </ol>
+  <p class="muted">Limits of the direct webhook: GitLab includes at most 20 commits per push, and past history is not sent.</p>
+
+  <h2>3b. Agent (behind a firewall)</h2>
+  <p>The agent is a small Docker container that runs next to GitLab. It only makes outbound HTTPS calls to your Jira site's app address (an HTTPS proxy is supported). Nothing has to be opened inbound.</p>
+  <ol>
+    <li>In GitLab create a token with <b>read_api</b>. An admin's personal access token sees all projects; a group token limits the agent to that group.</li>
+    <li>Run the agent. The exact command, with your URL and secret filled in, is on the <b>Connect GitLab</b> tab:
+<pre><code>docker run -d --name bridgeline-agent --restart unless-stopped -p 8080:8080 -v bridgeline-data:/data \
+  -e GITLAB_URL=https://gitlab.example.local \
+  -e GITLAB_TOKEN=&lt;read_api token&gt; \
+  -e APP_WEBHOOK_URL=&lt;Webhook URL&gt; -e APP_WEBHOOK_SECRET=&lt;Secret&gt; \
+  -e HOOK_TOKEN=&lt;any long random string&gt; \
+  &lt;agent image&gt;</code></pre>
+      <span class="muted">The public agent image will be listed here when the beta opens.</span></li>
+    <li>In GitLab: <b>Admin → System hooks</b>, URL <code>http://&lt;agent host&gt;:8080/hook</code>, Secret token = <code>HOOK_TOKEN</code>, tick <b>Repository update events</b> and <b>Merge request events</b>. One system hook covers every project.</li>
+    <li>On first start the agent sends the last 90 days of history. The <b>Setup</b> tab shows “Agent connected”.</li>
+  </ol>
+  <h3>Agent settings</h3>
+  <table>
+    <tr><th>Variable</th><th>Meaning</th></tr>
+    <tr><td><code>GITLAB_GROUPS</code></td><td>Only these groups</td></tr>
+    <tr><td><code>BACKFILL_DAYS</code></td><td>History to send on first start (default 90)</td></tr>
+    <tr><td><code>RECONCILE_MINUTES</code></td><td>How often branches are re-checked (default 10)</td></tr>
+    <tr><td><code>MAX_REQ_PER_SEC</code></td><td>Request rate to Jira (default 4)</td></tr>
+    <tr><td><code>HTTPS_PROXY</code> + <code>NODE_USE_ENV_PROXY=1</code></td><td>Corporate proxy</td></tr>
+  </table>
+  <p>Health check: <code>GET /health</code>.</p>
+  <p class="muted">Measured on a simulated GitLab with 1,000 projects (300 active): first sync about 45 s plus GitLab API time, about 10,600 GitLab API calls; quick checks every 10 minutes cost about 10 calls; a full check every hour about 4 calls per project.</p>
+
+  <h2>4. Link work to issues</h2>
+  <p>Put the Jira issue key in the branch name (<code>feature/ABC-123-login</code>), the commit message (<code>ABC-123 fix login</code>) or the MR title. To start work from Jira, use <b>••• → Create GitLab branch</b> on the issue.</p>
+
+  <h2>5. Troubleshooting</h2>
+  <ul>
+    <li><b>Setup tab says “Unknown issue keys”</b>: the keys in your commits don't match a Jira project. The tab lists your real project keys.</li>
+    <li><b>“Wrong secret”</b>: the secret in GitLab or the agent is old. Copy it again from Connect GitLab.</li>
+    <li><b>Builds or deployments missing</b>: tick Pipeline and Deployment events (direct webhook). System hooks don't carry them; the agent fetches them on its 10-minute check.</li>
+    <li><b>After reinstalling the app</b>: the secret changes. Update it in GitLab or the agent and start the agent once with <code>AGENT_RESYNC=1</code>.</li>
+  </ul>
+  <p>Still stuck? <a href="https://github.com/Penelopa23/bridgeline/issues">Open an issue</a>. Please don't post tokens, secrets or private repository data.</p>
+</main>
+<footer>
+  <a href="./">Product</a><a href="privacy.html">Privacy policy</a><a href="beta-terms.html">Beta terms</a><a href="https://github.com/Penelopa23/bridgeline/issues">Support</a>
+</footer>
+</body>
+</html>

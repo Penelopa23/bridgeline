@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bridgeline – GitLab Self-Managed for Jira</title>
+<meta name="description" content="See GitLab commits, merge requests, builds and deploys in Jira Cloud, even when your GitLab is behind a firewall.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <a class="logo" href="./">Bridgeline</a>
+  <nav><a href="./" class="active">Product</a><a href="setup-guide.html">Setup guide</a><a href="privacy.html">Privacy</a><a href="beta-terms.html">Beta terms</a></nav>
+</header>
+<main>
+  <span class="badge">Free beta</span>
+  <h1>GitLab Self-Managed for Jira</h1>
+  <p class="lead">See GitLab commits, branches, merge requests, pipelines and deployments on Jira Cloud issues, even when your GitLab sits behind a firewall.</p>
+  <div class="buttons">
+    <a class="primary" href="setup-guide.html">Read the setup guide</a>
+    <a href="https://github.com/Penelopa23/bridgeline/issues">Ask a question</a>
+  </div>
+
+  <div class="cards">
+    <div class="card"><h3>Works behind your firewall</h3><p>Jira never connects to your GitLab. A small Docker agent inside your network sends events out over HTTPS. Nothing to open inbound.</p></div>
+    <div class="card"><h3>Any GitLab from 9.0</h3><p>Older versions, sub-path installs like <code>/gitlab</code>, proxies. One system hook covers every project.</p></div>
+    <div class="card"><h3>Nothing is lost</h3><p>The agent backfills 90 days of history, fetches pushes with more than 20 commits and re-checks branches every 10 minutes.</p></div>
+  </div>
+
+  <h2>What you get in Jira</h2>
+  <ul>
+    <li>Commits, branches and merge requests on the issue whose key is in the commit message, branch name or MR title.</li>
+    <li>GitLab CI pipelines as Jira builds, GitLab environments as Jira deployments.</li>
+    <li><b>Create GitLab branch</b> in the issue's ••• menu, with a branch name that includes the issue key.</li>
+    <li>A setup checklist on the admin page that tells you what is missing.</li>
+  </ul>
+
+  <h2>Where your data lives</h2>
+  <p>The app runs on Atlassian's Forge platform and makes no calls to our servers or any third party. Your development data stays in your Jira site and Atlassian's Forge storage. The agent runs on your infrastructure and talks only to your Jira site. Details are in the <a href="privacy.html">privacy policy</a>.</p>
+
+  <h2>Two ways to connect</h2>
+  <table>
+    <tr><th>Your GitLab</th><th>Use</th></tr>
+    <tr><td>Reaches the internet, a few projects</td><td>A GitLab webhook pointed at the app</td></tr>
+    <tr><td>Behind a firewall, many projects, or you need history</td><td>The Bridgeline agent (recommended)</td></tr>
+  </table>
+
+  <h2>Beta</h2>
+  <p>Bridgeline is free during the beta. If we introduce pricing, we'll announce it at least 30 days ahead, and beta installs keep working. See the <a href="beta-terms.html">beta terms</a>.</p>
+</main>
+<footer>
+  <a href="setup-guide.html">Setup guide</a><a href="privacy.html">Privacy policy</a><a href="beta-terms.html">Beta terms</a><a href="https://github.com/Penelopa23/bridgeline/issues">Support</a>
+  <p>Bridgeline is not affiliated with or endorsed by Atlassian or GitLab. Jira is a trademark of Atlassian; GitLab is a trademark of GitLab Inc.</p>
+</footer>
+</body>
+</html>
