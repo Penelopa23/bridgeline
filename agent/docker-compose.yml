@@ -1,0 +1,15 @@
+# Bridgeline agent. Put this file and a .env file (see .env.example) in one folder, then:
+#   docker compose run --rm -e AGENT_CHECK=1 agent    # check the settings, changes nothing
+#   docker compose up -d                              # start
+#   docker compose logs -f agent                      # watch
+services:
+  agent:
+    image: ghcr.io/penelopa23/bridgeline-agent:latest
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "8080:8080" # GitLab system hook -> http://<this host>:8080/hook
+    volumes:
+      - bridgeline-data:/data
+volumes:
+  bridgeline-data:

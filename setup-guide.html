@@ -39,14 +39,20 @@
   <p>The agent is a small Docker container that runs next to GitLab. It only makes outbound HTTPS calls to your Jira site's app address (an HTTPS proxy is supported). Nothing has to be opened inbound.</p>
   <ol>
     <li>In GitLab create a token with <b>read_api</b>. An admin's personal access token sees all projects; a group token limits the agent to that group.</li>
-    <li>Run the agent. The exact command, with your URL and secret filled in, is on the <b>Connect GitLab</b> tab:
+    <li>Check the settings first. This prints what is wrong in plain words (GitLab address, token, app address, secret) and sends no GitLab data. Take the Webhook URL and Secret from the <b>Connect GitLab</b> tab:
+<pre><code>docker run --rm -e AGENT_CHECK=1 \
+  -e GITLAB_URL=https://gitlab.example.local \
+  -e GITLAB_TOKEN=&lt;read_api token&gt; \
+  -e APP_WEBHOOK_URL=&lt;Webhook URL&gt; -e APP_WEBHOOK_SECRET=&lt;Secret&gt; \
+  ghcr.io/penelopa23/bridgeline-agent:0.4.0</code></pre></li>
+    <li>When it ends with “All good”, run the agent:
 <pre><code>docker run -d --name bridgeline-agent --restart unless-stopped -p 8080:8080 -v bridgeline-data:/data \
   -e GITLAB_URL=https://gitlab.example.local \
   -e GITLAB_TOKEN=&lt;read_api token&gt; \
   -e APP_WEBHOOK_URL=&lt;Webhook URL&gt; -e APP_WEBHOOK_SECRET=&lt;Secret&gt; \
   -e HOOK_TOKEN=&lt;any long random string&gt; \
-  ghcr.io/penelopa23/bridgeline-agent:0.3.0</code></pre>
-      <span class="muted">Image: <a href="https://github.com/Penelopa23/bridgeline/pkgs/container/bridgeline-agent">ghcr.io/penelopa23/bridgeline-agent</a> (linux/amd64 and linux/arm64; <code>latest</code> points to the newest version). Source: <a href="https://github.com/Penelopa23/bridgeline/tree/main/agent">agent/</a>.</span></li>
+  ghcr.io/penelopa23/bridgeline-agent:0.4.0</code></pre>
+      <span class="muted">Image: <a href="https://github.com/Penelopa23/bridgeline/pkgs/container/bridgeline-agent">ghcr.io/penelopa23/bridgeline-agent</a> (linux/amd64 and linux/arm64; <code>latest</code> points to the newest version). Source: <a href="https://github.com/Penelopa23/bridgeline/tree/main/agent">agent/</a>. Prefer a file to a long command? Take <code>docker-compose.yml</code> and <code>.env.example</code> from the same folder, copy <code>.env.example</code> to <code>.env</code>, fill it in, then <code>docker compose run --rm -e AGENT_CHECK=1 agent</code> and <code>docker compose up -d</code>.</span></li>
     <li>In GitLab: <b>Admin → System hooks</b>, URL <code>http://&lt;agent host&gt;:8080/hook</code>, Secret token = <code>HOOK_TOKEN</code>, tick <b>Repository update events</b> and <b>Merge request events</b>. One system hook covers every project.</li>
     <li>On first start the agent sends the last 90 days of history. The <b>Setup</b> tab shows “Agent connected”.</li>
   </ol>
@@ -56,10 +62,15 @@
     <tr><td><code>GITLAB_GROUPS</code></td><td>Only these groups</td></tr>
     <tr><td><code>BACKFILL_DAYS</code></td><td>History to send on first start (default 90)</td></tr>
     <tr><td><code>RECONCILE_MINUTES</code></td><td>How often branches are re-checked (default 10)</td></tr>
+    <tr><td><code>APPROVALS_RECHECK</code></td><td>Re-read who approved each open merge request on every full check (default 1, 0 = off)</td></tr>
+    <tr><td><code>USER_EMAILS</code></td><td>Look up emails of merge request authors, reviewers and approvers so Jira can show them as people (default 1, 0 = names only)</td></tr>
     <tr><td><code>MAX_REQ_PER_SEC</code></td><td>Request rate to Jira (default 4)</td></tr>
     <tr><td><code>HTTPS_PROXY</code> + <code>NODE_USE_ENV_PROXY=1</code></td><td>Corporate proxy</td></tr>
   </table>
   <p>Health check: <code>GET /health</code>.</p>
+  <h3>Merge request approvals and people</h3>
+  <p>Who approved a merge request is shown in Jira as a tick on the reviewer. With the system hook from step 4 an approval reaches Jira in seconds; without it the agent re-reads approvals of open merge requests on every sixth check (once an hour by default), one GitLab API call per open merge request that mentions an issue key.</p>
+  <p>Jira shows a merge request's author, reviewers and approvers as real people only when their GitLab email matches an Atlassian account; otherwise it shows a nameless “User”. The agent looks the email up in GitLab: an administrator's token sees everyone's email, any other token only the public email users set in their profile. A direct webhook without the agent carries no emails.</p>
   <p class="muted">Measured on a simulated GitLab with 1,000 projects (300 active): first sync about 45 s plus GitLab API time, about 10,600 GitLab API calls; quick checks every 10 minutes cost about 10 calls; a full check every hour about 4 calls per project.</p>
 
   <h2>4. Link work to issues</h2>
@@ -68,6 +79,7 @@
   <h2>5. Troubleshooting</h2>
   <ul>
     <li><b>Setup tab says “Unknown issue keys”</b>: the keys in your commits don't match a Jira project. The tab lists your real project keys.</li>
+    <li><b>Agent does not start or sends nothing</b>: run it once with <code>-e AGENT_CHECK=1</code> (step 2); the same notes are in <code>docker logs bridgeline-agent</code> as <code>settings problem</code> lines.</li>
     <li><b>“Wrong secret”</b>: the secret in GitLab or the agent is old. Copy it again from Connect GitLab.</li>
     <li><b>Builds or deployments missing</b>: tick Pipeline and Deployment events (direct webhook). System hooks don't carry them; the agent fetches them on its 10-minute check.</li>
     <li><b>After reinstalling the app</b>: the secret changes. Update it in GitLab or the agent and start the agent once with <code>AGENT_RESYNC=1</code>.</li>

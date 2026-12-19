@@ -19,6 +19,10 @@
 //   HOOK_TOKEN            secret GitLab must send to this agent (X-Gitlab-Token); empty = relay off
 //   BACKFILL_DAYS         default 90
 //   RECONCILE_MINUTES     default 10 (0 = off)
+//   APPROVALS_RECHECK     default 1: on every full reconcile re-read who approved each open merge request (0 = off)
+//   USER_EMAILS           default 1: look up the email of merge request authors, reviewers and approvers so Jira can
+//                         show them as people (it matches by email); 0 = send names only
+//   AGENT_CHECK           1 = only check the settings (GitLab, token, app address and secret), print the result and exit
 //   STATE_DIR             default /data
 //   MAX_REQ_PER_SEC       cap on requests to the app, default 4 (keeps Jira and Atlassian's usage policy happy)
 //   HTTPS_PROXY           honoured by Node 24 fetch when NODE_USE_ENV_PROXY=1
@@ -27,7 +31,7 @@ import http from 'node:http';
 import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 
-export const VERSION = '0.3.0';
+export const VERSION = '0.4.0';
 const KEY_RE = /(?<![A-Za-z0-9_])([A-Z][A-Z_0-9]+-\d+)/;
 const ZERO = '0000000000000000000000000000000000000000';
 const BATCH_MAX = 50;
@@ -44,12 +48,16 @@ export function config(env = process.env) {
     port: Number(env.PORT || 8080),
     backfillDays: Number(env.BACKFILL_DAYS ?? 90),
     reconcileMinutes: Number(env.RECONCILE_MINUTES ?? 10),
+    approvalsRecheck: env.APPROVALS_RECHECK !== '0',
+    userEmails: env.USER_EMAILS !== '0',
     stateDir: env.STATE_DIR || '/data',
     resync: env.AGENT_RESYNC === '1',
+    checkOnly: env.AGENT_CHECK === '1',
     maxRps: Number(env.MAX_REQ_PER_SEC ?? 4),
   };
   const missing = ['gitlab', 'token', 'appUrl', 'appSecret'].filter((k) => !c[k]);
-  if (missing.length) throw new Error(`missing config: ${missing.join(', ')}`);
+  const names = { gitlab: 'GITLAB_URL', token: 'GITLAB_TOKEN', appUrl: 'APP_WEBHOOK_URL', appSecret: 'APP_WEBHOOK_SECRET' };
+  if (missing.length) throw new Error(`missing config: ${missing.join(', ')} (set ${missing.map((k) => names[k]).join(', ')})`);
   return c;
 }
 
@@ -85,6 +93,9 @@ export function makeGitlab(cfg, fetchImpl = fetch) {
     compare: (id, from, to) => get(`/projects/${id}/repository/compare?from=${from}&to=${to}&straight=true`),
     branches: (id) => get(`/projects/${id}/repository/branches`),
     commits: (id, ref, since) => get(`/projects/${id}/repository/commits?ref_name=${encodeURIComponent(ref)}&since=${since}`),
+    approvals: (id, iid) => get(`/projects/${id}/merge_requests/${iid}/approvals`),
+    user: (id) => get(`/users/${id}`),
+    openMrs: (id) => get(`/projects/${id}/merge_requests?state=opened`),
     mrs: (id, since) => get(`/projects/${id}/merge_requests?updated_after=${since}&state=all`),
     pipelines: (id, since) => get(`/projects/${id}/pipelines?updated_after=${since}&order_by=id&sort=desc`, { all: false }),
     pipeline: (id, pid) => get(`/projects/${id}/pipelines/${pid}`),
@@ -140,7 +151,53 @@ export function pushEvent(project, branch, after, commits, userName) {
   };
 }
 
-export function mrEvent(project, mr) {
+// ---------------- emails of people on a merge request ----------------
+// Jira names a reviewer or author only when it can match them to an Atlassian account, and it matches
+// by email (checked on a live site: a name alone shows as a nameless "User"). Merge request data
+// carries no emails, so ask GET /users/:id once per person: `email` is there for an administrator's
+// token, `public_email` for any token. Kept in memory only, refreshed once a day.
+
+export const EMAIL_TTL_MS = 24 * 3600_000;
+
+export function makeEmails(gl, now = () => Date.now()) {
+  const cache = new Map();
+  async function of(id) {
+    if (id == null) return undefined;
+    const hit = cache.get(id);
+    if (hit && now() - hit.at < EMAIL_TTL_MS) return hit.email;
+    let email;
+    try {
+      const u = await gl.user(id);
+      email = [u?.email, u?.public_email].find((e) => typeof e === 'string' && /^[^@\s\[\]]+@[^@\s\[\]]+$/.test(e));
+    } catch {}
+    cache.set(id, { email, at: now() });
+    return email;
+  }
+  // Fills `email` on the author, reviewers and approvers of a merge request payload, in place.
+  async function fill(payload) {
+    const people = [payload.user, ...(payload.reviewers || []), ...(payload.approved_by || [])].filter((u) => u && u.id != null);
+    for (const u of people) {
+      const email = await of(u.id);
+      if (email) u.email = email;
+      else delete u.email; // webhooks carry "[REDACTED]"
+    }
+    return payload;
+  }
+  return { of, fill, size: () => cache.size };
+}
+
+// GET /merge_requests/:iid/approvals -> [{ id, name, username }], or undefined when it could not be read.
+export function approvers(approvals) {
+  if (!Array.isArray(approvals?.approved_by)) return undefined;
+  return approvals.approved_by
+    .map((a) => a?.user || a)
+    .filter((u) => u && u.id != null)
+    .map((u) => ({ id: u.id, name: u.name, username: u.username }));
+}
+
+// approvals: the response of GET /merge_requests/:iid/approvals. Without it approved_by is left out
+// and the app falls back to what it remembers from webhooks.
+export function mrEvent(project, mr, approvals) {
   return {
     event: 'Merge Request Hook',
     payload: {
@@ -148,6 +205,7 @@ export function mrEvent(project, mr) {
       project,
       user: mr.author && { id: mr.author.id, name: mr.author.name, username: mr.author.username, avatar_url: mr.author.avatar_url },
       reviewers: (mr.reviewers || []).map((r) => ({ id: r.id, name: r.name, username: r.username })),
+      approved_by: approvers(approvals),
       object_attributes: {
         id: mr.id,
         iid: mr.iid,
@@ -310,7 +368,25 @@ export async function enrichDeployment(gl, payload) {
   }
 }
 
-export function makeRelay(cfg, gl, sender) {
+// A merge request hook names only the person who acted. Ask GitLab for the full list of approvers
+// so an approval is not lost on the next event for the same merge request.
+export async function enrichMergeRequest(gl, payload, emails) {
+  const iid = payload.object_attributes?.iid;
+  if (payload.project?.id == null || iid == null) return payload;
+  const list = approvers(await gl.approvals(payload.project.id, iid).catch(() => null));
+  if (!list && !emails) return payload;
+  const out = {
+    ...payload,
+    object_kind: 'merge_request',
+    user: payload.user && { ...payload.user },
+    reviewers: (payload.reviewers || []).map((r) => ({ ...r })),
+    ...(list ? { approved_by: list } : {}),
+  };
+  if (!payload.reviewers) delete out.reviewers;
+  return emails ? emails.fill(out) : out;
+}
+
+export function makeRelay(cfg, gl, sender, emails) {
   return http.createServer((req, res) => {
     if (req.method === 'GET' && req.url === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -338,7 +414,10 @@ export function makeRelay(cfg, gl, sender) {
       // System hooks use event_name and the same shapes for push / merge_request.
       const kind = payload.object_kind || payload.event_name;
       if (kind === 'push') sender.enqueue({ event: 'Push Hook', payload: await completePush(gl, { ...payload, object_kind: 'push' }) });
-      else if (kind === 'merge_request') sender.enqueue({ event: 'Merge Request Hook', payload });
+      else if (kind === 'merge_request') {
+        const mr = { ...payload, object_kind: 'merge_request' };
+        sender.enqueue({ event: 'Merge Request Hook', payload: hasKeys({ payload: mr }) ? await enrichMergeRequest(gl, mr, emails) : mr });
+      }
       else if (kind === 'pipeline') sender.enqueue({ event: 'Pipeline Hook', payload: await enrichPipeline(gl, payload) });
       else if (kind === 'deployment') sender.enqueue({ event: 'Deployment Hook', payload: await enrichDeployment(gl, payload) });
     });
@@ -352,7 +431,18 @@ export function makeRelay(cfg, gl, sender) {
 // instead of 4+ per project. Every FULL_RECONCILE_EVERY-th run checks every project anyway.
 export const FULL_RECONCILE_EVERY = 6;
 
-export async function syncProject(gl, sender, state, p, sinceIso, { full = true } = {}) {
+// Who approved, as one comparable string ('' = nobody, undefined = GitLab did not say).
+export function approvalsMark(approvals) {
+  const list = approvers(approvals);
+  return list && list.map((u) => u.id).sort((a, b) => a - b).join(',');
+}
+
+export async function syncProject(gl, sender, state, p, sinceIso, { full = true, recheckApprovals = full, emails } = {}) {
+  const mrOut = async (mr, a) => {
+    const ev = mrEvent(project, mr, a);
+    if (emails) await emails.fill(ev.payload);
+    return ev;
+  };
   const project = projectInfo(p);
   const prev = state.data.projects[p.id] || { branches: {} };
   const firstTime = !state.data.projects[p.id];
@@ -389,10 +479,40 @@ export async function syncProject(gl, sender, state, p, sinceIso, { full = true 
       if (!(name in now)) sender.enqueue(pushEvent(project, name, ZERO, [], 'agent'));
     }
   }
-  for (const mr of await gl.mrs(p.id, prev.mrsSince || sinceIso)) sender.enqueue(mrEvent(project, mr));
+  // approvals: { [mr iid]: who approved } for open merge requests, as last sent to the app.
+  const approvals = { ...(prev.approvals || {}) };
+  const sentNow = new Set();
+  for (const mr of await gl.mrs(p.id, prev.mrsSince || sinceIso)) {
+    // Approvals cost one more API call, so only for merge requests that reach Jira.
+    if (!hasKeys(mrEvent(project, mr))) continue;
+    const a = await gl.approvals(p.id, mr.iid).catch(() => null);
+    sender.enqueue(await mrOut(mr, a));
+    sentNow.add(mr.iid);
+    const mark = approvalsMark(a);
+    if (mr.state !== 'opened') delete approvals[mr.iid];
+    else if (mark !== undefined) approvals[mr.iid] = mark;
+  }
+  // An approval does not always change the merge request's updated_at (and never the project's
+  // last_activity_at), so the loop above can miss it. On a full reconcile ask again for every open
+  // merge request with an issue key and send those whose approvers changed.
+  if (recheckApprovals) {
+    const open = await gl.openMrs(p.id).catch(() => null);
+    if (open) {
+      const still = new Set(open.map((mr) => String(mr.iid)));
+      for (const iid of Object.keys(approvals)) if (!still.has(iid)) delete approvals[iid];
+      for (const mr of open) {
+        if (sentNow.has(mr.iid) || !hasKeys(mrEvent(project, mr))) continue;
+        const a = await gl.approvals(p.id, mr.iid).catch(() => null);
+        const mark = approvalsMark(a);
+        if (mark === undefined || mark === (approvals[mr.iid] ?? '')) continue;
+        sender.enqueue(await mrOut(mr, a));
+        approvals[mr.iid] = mark;
+      }
+    }
+  }
   await syncCiCd(gl, sender, p, project, prev.mrsSince || sinceIso);
 
-  state.data.projects[p.id] = { branches: now, mrsSince: new Date(Date.now() - 60_000).toISOString(), lastActivity: p.last_activity_at };
+  state.data.projects[p.id] = { branches: now, mrsSince: new Date(Date.now() - 60_000).toISOString(), lastActivity: p.last_activity_at, approvals };
 }
 
 // Pipelines and deployments changed since the last sync. Capped per project so a first sync of a busy
@@ -459,7 +579,7 @@ export function deploymentPayload(project, d) {
   };
 }
 
-export async function syncAll(cfg, gl, sender, state) {
+export async function syncAll(cfg, gl, sender, state, emails) {
   const since = new Date(Date.now() - cfg.backfillDays * 864e5).toISOString();
   const projects = await gl.projects();
   const t0 = Date.now();
@@ -470,7 +590,7 @@ export async function syncAll(cfg, gl, sender, state) {
   let skipped = 0;
   for (const p of projects) {
     try {
-      if ((await syncProject(gl, sender, state, p, since, { full })) === 'skipped') skipped++;
+      if ((await syncProject(gl, sender, state, p, since, { full, recheckApprovals: full && cfg.approvalsRecheck !== false, emails })) === 'skipped') skipped++;
     } catch (e) {
       log('project sync failed', { project: p.path_with_namespace, error: String(e) });
     }
@@ -485,30 +605,135 @@ export async function syncAll(cfg, gl, sender, state) {
   log('sync done', { projects: projects.length, full, skipped, seconds: Math.round((Date.now() - t0) / 1000), ...sender.stats });
 }
 
+// ---------------- settings check ----------------
+// Run at every start (and alone with AGENT_CHECK=1) so a wrong URL, token or secret is named in
+// plain words instead of showing up as "GitLab 401" somewhere in the first sync.
+// Each result: { name, state: 'ok' | 'warn' | 'fail', text }.
+
+export async function preflight(cfg, fetchImpl = fetch) {
+  const out = [];
+  const add = (name, state, text) => out.push({ name, state, text });
+  const glGet = (path) => fetchImpl(`${cfg.gitlab}/api/v4${path}`, { headers: { 'PRIVATE-TOKEN': cfg.token } });
+
+  // 1. GitLab address and token.
+  let gitlabOk = false;
+  try {
+    const res = await glGet('/version');
+    if (res.ok) {
+      const v = await res.json().catch(() => ({}));
+      gitlabOk = true;
+      add('gitlab', 'ok', `GitLab ${v.version || '(version hidden)'} answers at ${cfg.gitlab}.`);
+    } else if (res.status === 401) {
+      add('gitlab', 'fail', 'GitLab rejected GITLAB_TOKEN (401). The token is wrong, expired or revoked: create a new one with the read_api scope.');
+    } else if (res.status === 403) {
+      add('gitlab', 'fail', 'GitLab refused GITLAB_TOKEN (403). The token needs the read_api scope.');
+    } else if (res.status === 404) {
+      add('gitlab', 'fail', `No GitLab API at ${cfg.gitlab}/api/v4 (404). Check GITLAB_URL: it must be the address you open GitLab at, including a sub-path such as /gitlab.`);
+    } else {
+      add('gitlab', 'fail', `GitLab answered ${res.status} at ${cfg.gitlab}/api/v4/version.`);
+    }
+  } catch (e) {
+    add('gitlab', 'fail', `Cannot reach GitLab at ${cfg.gitlab}: ${e.cause?.code || e.cause?.message || e.message}. Check GITLAB_URL, DNS and the certificate from inside this container.`);
+  }
+
+  if (gitlabOk) {
+    // 2. Token scopes (endpoint exists in newer GitLab only; older versions are skipped silently).
+    try {
+      const res = await glGet('/personal_access_tokens/self');
+      if (res.ok) {
+        const t = await res.json();
+        const scopes = t.scopes || [];
+        if (!scopes.includes('read_api') && !scopes.includes('api')) {
+          add('token', 'fail', `GITLAB_TOKEN has the scopes [${scopes.join(', ')}] and cannot read the API. Create a token with read_api.`);
+        } else if (scopes.some((s) => s !== 'read_api')) {
+          add('token', 'warn', `GITLAB_TOKEN has more rights than needed [${scopes.join(', ')}]. The agent only reads: a token with read_api alone is enough.`);
+        } else add('token', 'ok', 'GITLAB_TOKEN has read_api only.');
+        if (t.expires_at) {
+          const days = Math.floor((Date.parse(t.expires_at) - Date.now()) / 864e5);
+          if (days < 14) add('token-expiry', 'warn', `GITLAB_TOKEN expires on ${t.expires_at} (${Math.max(days, 0)} days left).`);
+        }
+      }
+    } catch {}
+
+    // 3. What the token can see.
+    try {
+      const path = cfg.groups.length
+        ? `/groups/${encodeURIComponent(cfg.groups[0])}/projects?include_subgroups=true&archived=false&simple=true&per_page=1`
+        : '/projects?membership=true&archived=false&simple=true&per_page=1';
+      const res = await glGet(path);
+      const total = Number(res.headers.get('x-total'));
+      const list = res.ok ? await res.json() : [];
+      if (!res.ok) {
+        add('projects', 'fail', cfg.groups.length ? `Group "${cfg.groups[0]}" from GITLAB_GROUPS: GitLab answered ${res.status}. Use the full group path and a token that is a member of it.` : `Listing projects failed with ${res.status}.`);
+      } else if (!list.length) {
+        add('projects', 'warn', cfg.groups.length ? `The token sees no projects in group "${cfg.groups[0]}".` : 'The token is not a member of any project, so there is nothing to send. Use an administrator\'s token or a group token.');
+      } else add('projects', 'ok', `The token sees ${total || 'at least 1'} project${total === 1 ? '' : 's'}${cfg.groups.length ? ` in group "${cfg.groups[0]}"` : ''}.`);
+    } catch {}
+  }
+
+  // 4. The app in Jira: an empty batch is accepted with the right secret and stores nothing.
+  try {
+    const res = await fetchImpl(cfg.appUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Gitlab-Token': cfg.appSecret, 'X-Gitlab-Event': 'Agent Batch' },
+      body: JSON.stringify({ object_kind: 'batch', agent: { version: VERSION, instance: cfg.gitlab }, events: [] }),
+    });
+    await res.text().catch(() => '');
+    if (res.ok) add('app', 'ok', 'The app in Jira accepted the secret.');
+    else if (res.status === 401) add('app', 'fail', 'The app in Jira rejected APP_WEBHOOK_SECRET (401). Copy the secret again from the Connect GitLab tab; it changes when the app is reinstalled or a new secret is issued.');
+    else if (res.status === 404) add('app', 'fail', 'APP_WEBHOOK_URL is not the app\'s address (404). Copy the Webhook URL from the Connect GitLab tab.');
+    else if (res.status === 429) add('app', 'warn', 'The app in Jira is rate limited right now (429). The agent retries by itself.');
+    else add('app', 'warn', `The app in Jira answered ${res.status}. The agent will retry.`);
+  } catch (e) {
+    add('app', 'fail', `Cannot reach APP_WEBHOOK_URL: ${e.cause?.code || e.cause?.message || e.message}. This container needs outbound HTTPS to *.atlassian.app; behind a proxy set HTTPS_PROXY.`);
+  }
+
+  // 5. Relay.
+  if (cfg.hookToken) add('relay', 'ok', `Listening for GitLab system hooks on port ${cfg.port} (/hook). Changes reach Jira in seconds.`);
+  else add('relay', 'warn', `HOOK_TOKEN is not set: the agent only polls, so changes reach Jira within ${cfg.reconcileMinutes} minutes (approvals within ${cfg.reconcileMinutes * FULL_RECONCILE_EVERY}). Set HOOK_TOKEN and add a GitLab system hook for seconds.`);
+  return out;
+}
+
+export function preflightReport(results) {
+  const mark = { ok: 'OK  ', warn: 'NOTE', fail: 'FAIL' };
+  return results.map((r) => `${mark[r.state]}  ${r.text}`).join('\n');
+}
+
 // ---------------- main ----------------
 
 async function main() {
   const cfg = config();
+  const checks = await preflight(cfg);
+  if (cfg.checkOnly) {
+    console.log(preflightReport(checks));
+    const failed = checks.filter((c) => c.state === 'fail').length;
+    console.log(failed ? `\n${failed} problem${failed === 1 ? '' : 's'} to fix.` : '\nAll good: start the agent without AGENT_CHECK.');
+    process.exit(failed ? 1 : 0);
+  }
+  for (const c of checks) if (c.state !== 'ok') log(`settings ${c.state === 'fail' ? 'problem' : 'note'}: ${c.text}`);
   const gl = makeGitlab(cfg);
   const sender = makeSender(cfg);
   const state = makeState(cfg.stateDir);
   if (cfg.resync) state.data.projects = {};
 
   // Always listen: /health for Docker, /hook only works when HOOK_TOKEN is set.
-  makeRelay(cfg, gl, sender).listen(cfg.port, () => log('listening', { port: cfg.port, relay: Boolean(cfg.hookToken) }));
+  const emails = cfg.userEmails ? makeEmails(gl) : undefined;
+  makeRelay(cfg, gl, sender, emails).listen(cfg.port, () => log('listening', { port: cfg.port, relay: Boolean(cfg.hookToken) }));
   setInterval(() => sender.flush(), FLUSH_MS);
   log('agent start', { version: VERSION, gitlab: cfg.gitlab, groups: cfg.groups });
-  await syncAll(cfg, gl, sender, state);
+  await syncAll(cfg, gl, sender, state, emails);
   if (cfg.reconcileMinutes > 0) {
     for (;;) {
       await sleep(cfg.reconcileMinutes * 60_000);
-      await syncAll(cfg, gl, sender, state).catch((e) => log('sync failed', { error: String(e) }));
+      await syncAll(cfg, gl, sender, state, emails).catch((e) => log('sync failed', { error: String(e) }));
     }
   }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   main().catch((e) => {
+    // A missing setting is the most common first-run mistake: say it without JSON.
+    if (process.env.AGENT_CHECK === '1') console.log(`FAIL  ${e.message}`);
     log('fatal', { error: String(e) });
     process.exit(1);
   });

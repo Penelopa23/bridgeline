@@ -14,7 +14,7 @@
 </header>
 <main>
   <h1>Privacy policy</h1>
-  <p class="muted">Last updated: 18 December 2026 · Publisher: Artiom V. · Contact: <a href="https://github.com/Penelopa23/bridgeline/issues">GitHub issues</a></p>
+  <p class="muted">Last updated: 19 December 2026 · Publisher: Artiom V. · Contact: <a href="https://github.com/Penelopa23/bridgeline/issues">GitHub issues</a></p>
   <p>This policy covers the Bridgeline app for Jira Cloud and the Bridgeline agent.</p>
 
   <h2>Short version</h2>
@@ -27,15 +27,16 @@
   <h2>What the app processes and where it is stored</h2>
   <table>
     <tr><th>Data</th><th>Where</th><th>Why</th><th>How long</th></tr>
-    <tr><td>Commit ids, messages, author names and emails, branch names, merge request titles and links, pipeline and deployment status, GitLab project names and URLs</td><td>Your Jira site (Jira's development, build and deployment data)</td><td>To show development work on Jira issues</td><td>Until you delete it in Jira, uninstall, or the data is replaced</td></tr>
+    <tr><td>Commit ids, messages, author names and emails, branch names, merge request titles and links, names of merge request authors, reviewers and approvers with their approval status, and their email addresses when the agent can read them from GitLab (Jira uses the email to show the matching Atlassian user; turn it off with USER_EMAILS=0), pipeline and deployment status, GitLab project names and URLs</td><td>Your Jira site (Jira's development, build and deployment data)</td><td>To show development work on Jira issues</td><td>Until you delete it in Jira, uninstall, or the data is replaced</td></tr>
     <tr><td>Webhook secret</td><td>Forge storage of your site (encrypted secret storage)</td><td>To check that events come from your GitLab</td><td>Until you regenerate it or uninstall</td></tr>
     <tr><td>Event log: time, event type, project name, counts, issue keys, Jira response codes</td><td>Forge storage of your site</td><td>Setup checks and troubleshooting on the admin page</td><td>Last 200 entries; you can clear it on the admin page</td></tr>
+    <tr><td>Who approved each merge request (GitLab user id and name), only when events come from GitLab webhooks without the agent</td><td>Forge storage of your site</td><td>Jira replaces a merge request on every update, so the app has to send the full list of approvers each time</td><td>Until the approval is withdrawn, or uninstall</td></tr>
     <tr><td>List of connected GitLab projects (name, URL, internal id)</td><td>Forge storage of your site</td><td>Setup page and branch creation</td><td>Until uninstall</td></tr>
   </table>
   <p>Forge storage is hosted by Atlassian in your site's data residency region where Forge supports it. See <a href="https://www.atlassian.com/legal/privacy-policy">Atlassian's privacy policy</a> for how Atlassian handles it.</p>
 
   <h2>The agent</h2>
-  <p>The agent is a Docker container you run. It reads your GitLab through the API with a token you provide (<code>read_api</code>) and sends the data listed above to your Jira site over HTTPS. It keeps a small state file (project ids, branch head commit ids) on your disk. It sends nothing to us.</p>
+  <p>The agent is a Docker container you run. It reads your GitLab through the API with a token you provide (<code>read_api</code>) and sends the data listed above to your Jira site over HTTPS. It keeps a small state file (project ids, branch head commit ids, GitLab user ids of approvers of open merge requests) on your disk, and the looked-up email addresses in memory only. It sends nothing to us.</p>
 
   <h2>Logs</h2>
   <p>The app writes technical logs (event counts, response codes, error messages, GitLab host name) to Atlassian's Forge logging. Atlassian makes these logs available to us only where your site administrator allows app log access. We use them only to fix problems you report.</p>
